@@ -3,12 +3,14 @@
  */
 import { GLSPActionDispatcher } from '@eclipse-glsp/client';
 import { createSaveMetamodelAction, createSwitchModeAction, CreationContainerPath, SaveInstanceAction, LoadInstanceAction, LoadMetamodelResponse } from './ecore-client-actions';
-import { RequestAction } from '@eclipse-glsp/protocol';
+import { RequestAction, ResponseAction } from '@eclipse-glsp/protocol';
 import { CreateMetamodelDialog } from './ui/dialogs/create-metamodel-dialog';
 import { EcoreSourceEditor, EcoreSourceFile } from './ecore-source-editor';
 import type { GraphicalElement } from './graphical-model-editor';
 import type { EcoreToolbar } from './ecore-toolbar';
 import { parseGraphicalModel, readCreationContainerPaths } from './graphical-model-format';
+import { downloadEditorProjectZip, ProjectFile, readEditorProjectZip, readProjectMappings } from './editor-project-zip';
+import type { ShapeMapping } from './ui/dialogs/shape-mapping-dialog';
 
 type GraphicalModelFile = { name: string; content: string };
 type SelectedGraphicalModel = GraphicalModelFile & {
@@ -22,6 +24,18 @@ interface MetamodelUploadRequest extends RequestAction<MetamodelUploadResponse> 
     filename: string;
     content: string;
     files?: StoredMetamodel['files'];
+    project?: { mappings: ShapeMapping[]; graphicalClasses?: string[]; diagram?: string };
+}
+
+interface EditorProjectResponse extends ResponseAction {
+    metamodels?: ProjectFile[];
+    mappings?: string;
+    diagram?: string;
+    error?: string;
+}
+
+interface RequestEditorProject extends RequestAction<EditorProjectResponse> {
+    includeEcoreSources: boolean;
 }
 
 export class LeftSidebar {
@@ -47,6 +61,11 @@ export class LeftSidebar {
     private mapShapesBtn: HTMLButtonElement | null = null;
     private readonly selectGraphicalModelButton = document.createElement('button');
     private readonly selectedGraphicalModelLabel = document.createElement('div');
+    private readonly importProjectButton = document.createElement('button');
+    private readonly downloadProjectButton = document.createElement('button');
+    private readonly projectStatus = document.createElement('div');
+    private projectTransferPending = false;
+    private projectConnectionReady = false;
     private currentMode: 'metamodel' | 'instance' = 'metamodel';
     private instanceSectionVisible = false;
     private instancesAvailableInSession = false;
@@ -109,6 +128,23 @@ export class LeftSidebar {
         loadBtn.title = 'Select one JSON metamodel or all related .ecore files together';
         loadBtn.addEventListener('click', () => this.selectMetamodelFiles());
         this.sidebar.appendChild(loadBtn);
+
+        this.importProjectButton.type = 'button';
+        this.importProjectButton.textContent = 'Import project ZIP';
+        this.importProjectButton.style.cssText = loadBtn.style.cssText;
+        this.importProjectButton.disabled = true;
+        this.importProjectButton.addEventListener('click', () => this.selectProjectZip());
+        this.downloadProjectButton.type = 'button';
+        this.downloadProjectButton.textContent = 'Download project ZIP';
+        this.downloadProjectButton.style.cssText = loadBtn.style.cssText;
+        this.downloadProjectButton.disabled = true;
+        this.downloadProjectButton.addEventListener('click', () => {
+            void this.transferProject('Preparing project ZIP…', () => this.downloadProject());
+        });
+        this.projectStatus.setAttribute('role', 'status');
+        this.projectStatus.style.cssText = 'font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;';
+        this.projectStatus.hidden = true;
+        this.sidebar.append(this.importProjectButton, this.downloadProjectButton, this.projectStatus);
 
         const saveMetamodelBtn = document.createElement('button');
         saveMetamodelBtn.textContent = 'Save Ecore model';
@@ -312,6 +348,13 @@ export class LeftSidebar {
 
     public setActionDispatcher(dispatcher: GLSPActionDispatcher): void {
         this.actionDispatcher = dispatcher;
+        this.projectConnectionReady = false;
+        this.updateProjectButtons();
+    }
+
+    public enableProjectTransfer(): void {
+        this.projectConnectionReady = true;
+        this.updateProjectButtons();
     }
 
     public get isEcoreWorkspace(): boolean {
@@ -464,7 +507,7 @@ export class LeftSidebar {
         }
     }
 
-    private async submitMetamodel(entry: StoredMetamodel): Promise<MetamodelUploadResponse> {
+    private async submitMetamodel(entry: StoredMetamodel, project?: MetamodelUploadRequest['project']): Promise<MetamodelUploadResponse> {
         const dispatcher = this.actionDispatcher;
         if (!dispatcher) {
             throw new Error('Connect to the editor server to apply this metamodel.');
@@ -475,7 +518,8 @@ export class LeftSidebar {
             requestId: RequestAction.generateRequestId(),
             filename: entry.name,
             content: entry.content,
-            files: entry.files
+            files: entry.files,
+            project
         };
         const response = await dispatcher.requestUntil(request, 30000);
         if (!response) {
@@ -495,6 +539,124 @@ export class LeftSidebar {
         this.metamodelLoadedInSession = true;
         this.updateSaveMetamodelButtonVisibility();
         this.updateCreateMappingModelButtonState();
+    }
+
+    private selectProjectZip(): void {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.zip,application/zip';
+        input.addEventListener('change', () => {
+            const file = input.files?.[0];
+            if (file) void this.transferProject('Importing project ZIP…', () => this.importProject(file));
+        });
+        input.click();
+    }
+
+    private async transferProject(message: string, transfer: () => Promise<string>): Promise<void> {
+        if (this.projectTransferPending) return;
+        this.projectTransferPending = true;
+        this.updateProjectButtons();
+        this.projectStatus.hidden = false;
+        this.projectStatus.style.color = '#444';
+        this.projectStatus.textContent = message;
+        try {
+            this.projectStatus.textContent = await transfer();
+        } catch (error) {
+            this.projectStatus.style.color = '#94281f';
+            this.projectStatus.textContent = error instanceof Error ? error.message : String(error);
+        } finally {
+            this.projectTransferPending = false;
+            this.updateProjectButtons();
+        }
+    }
+
+    private updateProjectButtons(): void {
+        const available = this.projectConnectionReady && !this.projectTransferPending;
+        this.importProjectButton.disabled = !available;
+        this.downloadProjectButton.disabled = !available || !this.metamodelLoadedInSession;
+    }
+
+    private async importProject(file: File): Promise<string> {
+        const archive = await readEditorProjectZip(file);
+        if (this.metamodelUploadPending) throw new Error('Wait for the current metamodel upload to finish.');
+        const editor = window.globalGraphicalModelEditor;
+        const mappingDialog = window.globalShapeMappingDialog;
+        if (!editor || !mappingDialog) throw new Error('Connect to the editor server before importing a project.');
+        const isEcore = archive.metamodels.every(entry => /\.ecore$/i.test(entry.filename));
+        const first = archive.metamodels[0];
+        const basename = (filename: string): string => filename.split('/').at(-1)!;
+        const entry: StoredMetamodel = isEcore
+            ? { name: archive.metamodels.map(item => item.filename).sort().join(', '), content: '', files: archive.metamodels }
+            : { name: basename(first.filename), content: first.content };
+        const graphicalFile = archive.graphicalModel && {
+            name: basename(archive.graphicalModel.filename), content: archive.graphicalModel.content
+        };
+        const profile = isEcore && graphicalFile ? this.readEcoreGraphicalModel(graphicalFile) : undefined;
+        let shapes = profile?.shapes ?? new Map<string, GraphicalElement>();
+        if (graphicalFile && !profile) {
+            const model = parseGraphicalModel(graphicalFile.content);
+            const entries = model.shapes ?? model.elements;
+            if (!Array.isArray(entries)) throw new Error('The graphical model in the ZIP must contain a shapes list.');
+            shapes = editor.readGraphicalModelShapes(entries);
+            if (shapes.size !== entries.length) throw new Error('Each graphical shape in the ZIP needs a unique ID.');
+        }
+        const mappings = readProjectMappings(archive.mappings);
+        if (graphicalFile && mappings.some(mapping => !shapes.has(mapping.shapeId))) {
+            throw new Error('A mapping points to a shape that is missing from the graphical model in the ZIP.');
+        }
+        this.metamodelUploadPending = true;
+        let response: MetamodelUploadResponse;
+        try {
+            response = await this.submitMetamodel(entry, {
+                mappings, graphicalClasses: profile?.classNames, diagram: archive.diagram?.content
+            });
+        } finally {
+            this.metamodelUploadPending = false;
+        }
+        this.closeEcoreSource();
+        if (entry.files) {
+            this.ecoreSourceName = entry.name;
+            this.ecoreGraphicalModel = profile;
+            this.ecoreSourceEditor.loadFiles(entry.files);
+            this.ecoreSourceEditor.setStatus(['Ecore files applied.', ...(response.warnings ?? [])].join('\n'));
+            entry.graphicalModel = graphicalFile;
+        } else {
+            editor.loadFromContent(graphicalFile?.content ?? '{"shapes":[]}');
+        }
+        this.graphicalModelLoadedInSession = !!graphicalFile;
+        this.addLoadedMetamodel(entry);
+        this.updateMetamodelControls();
+        mappingDialog.adoptProjectMappings(mappings, shapes, this.getConcreteMappingClasses());
+        this.updateEditMappingButtonVisibility();
+        this.instancesAvailableInSession = !!archive.diagram;
+        if (archive.diagram) {
+            this.addLoadedInstance({ name: basename(archive.diagram.filename), content: archive.diagram.content });
+            await this.switchToInstanceMode();
+        } else {
+            await this.switchToMetamodelMode();
+            this.setMode('metamodel');
+        }
+        return `Imported ${file.name}${archive.diagram ? ' and opened its diagram' : ''}.`;
+    }
+
+    private async downloadProject(): Promise<string> {
+        if (!this.actionDispatcher) throw new Error('Connect to the editor server before downloading a project.');
+        if (this.metamodelUploadPending) throw new Error('Wait for the current metamodel upload to finish.');
+        const selected = this.ecoreGraphicalModel;
+        const graphicalContent = this.isEcoreWorkspace ? selected?.content : window.globalGraphicalModelEditor?.exportGraphicalModel();
+        const request: RequestEditorProject = {
+            kind: 'requestEditorProject', requestId: RequestAction.generateRequestId(), includeEcoreSources: this.isEcoreWorkspace
+        };
+        const response = await this.actionDispatcher.requestUntil(request, 30000);
+        if (!response || response.kind !== 'editorProjectResponse') throw new Error('The server did not return a project snapshot.');
+        if (!response.metamodels?.length) throw new Error(response.error ?? 'The current metamodel could not be exported.');
+        downloadEditorProjectZip({
+            metamodels: response.metamodels,
+            graphicalModel: graphicalContent ? { filename: selected?.name ?? 'graphical-model.json', content: graphicalContent } : undefined,
+            mappings: response.mappings ? { filename: 'mappings.json', content: response.mappings } : undefined,
+            diagram: response.diagram ? { filename: 'diagram.json', content: response.diagram } : undefined
+        });
+        return 'Downloaded diagram-project.zip.';
     }
 
     private async applyEcoreSource(): Promise<void> {
@@ -1168,6 +1330,7 @@ export class LeftSidebar {
 
     private updateCreateMappingModelButtonState(): void {
         this.updateEditGraphicalModelButtonVisibility();
+        this.updateProjectButtons();
         const shouldShow = this.metamodelLoadedInSession;
         const ecoreMode = this.isEcoreWorkspace;
         const model = this.ecoreGraphicalModel;

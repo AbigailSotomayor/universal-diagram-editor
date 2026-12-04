@@ -1460,54 +1460,26 @@ export class InstanceModelStorage {
         return false;
     }
 
-    saveInstanceModel(filename?: string): { success: boolean; message: string; filePath?: string } {
+    serializeActiveInstanceModel(): string | undefined {
         const instanceModel = this.getActiveInstanceModel();
-        console.log('instanceModel', instanceModel);
-        
-        if (!instanceModel) {
-            return {
-                success: false,
-                message: 'No active instance model to save'
-            };
-        }
+        if (!instanceModel) return undefined;
+        return JSON.stringify({
+            metamodelKey: instanceModel.metamodelKey,
+            rootInstances: [...instanceModel.rootInstances],
+            instances: [...instanceModel.instances.values()].map(instance => ({
+                ...instance,
+                attributes: Object.fromEntries(instance.attributes),
+                references: Object.fromEntries(instance.references)
+            }))
+        }, null, 2);
+    }
 
+    saveInstanceModel(filename?: string): { success: boolean; message: string; filePath?: string } {
         try {
-            const serialized: any = {
-                metamodelKey: instanceModel.metamodelKey,
-                instances: [],
-                rootInstances: Array.from(instanceModel.rootInstances)
-            };
-
-            for (const instance of instanceModel.instances.values()) {
-                const instanceObj: any = {
-                    id: instance.id,
-                    eClassName: instance.eClassName,
-                    metamodelKey: instance.metamodelKey,
-                    attributes: {},
-                    references: {},
-                    position: instance.position,
-                    size: instance.size,
-                    componentBounds: instance.componentBounds,
-                    hidden: instance.hidden,
-                    isRoot: instance.isRoot
-                };
-
-                if (instance.attributes) {
-                    instance.attributes.forEach((value, key) => {
-                        instanceObj.attributes[key] = value;
-                    });
-                }
-
-                if (instance.references) {
-                    instance.references.forEach((value, key) => {
-                        instanceObj.references[key] = value;
-                    });
-                }
-
-                serialized.instances.push(instanceObj);
+            const content = this.serializeActiveInstanceModel();
+            if (content === undefined) {
+                return { success: false, message: 'No active instance model to save' };
             }
-
-            const content = JSON.stringify(serialized, null, 2);
             const defaultFilename = 'instances.json';
             const finalFilename = filename || defaultFilename;
             
@@ -1533,88 +1505,85 @@ export class InstanceModelStorage {
 
     loadInstanceModel(content: string, filename: string): { success: boolean; message: string } {
         try {
-            const parsed = JSON.parse(content);
-            
-            if (!parsed.metamodelKey || !parsed.instances || !Array.isArray(parsed.instances)) {
-                return {
-                    success: false,
-                    message: 'Invalid instance model format: missing required fields'
-                };
-            }
-
-            const metamodelKey = parsed.metamodelKey;
-            
-            if (!this.metamodelRegistry.hasMetamodel(metamodelKey)) {
-                return {
-                    success: false,
-                    message: `Metamodel '${metamodelKey}' not found. Please load the metamodel first.`
-                };
-            }
-
-            let instanceModel = this.instanceModels.get(metamodelKey);
-            if (!instanceModel) {
-                instanceModel = this.createInstanceModel(metamodelKey);
-            } else {
-                instanceModel.instances.clear();
-                instanceModel.rootInstances.clear();
-            }
-
-            for (const instanceObj of parsed.instances) {
-                if (!instanceObj.id || !instanceObj.eClassName) {
-                    console.warn('Skipping invalid instance:', instanceObj);
-                    continue;
-                }
-
-                const instance: EcoreInstance = {
-                    id: instanceObj.id,
-                    eClassName: instanceObj.eClassName,
-                    metamodelKey: instanceObj.metamodelKey || metamodelKey,
-                    attributes: new Map(),
-                    references: new Map(),
-                    position: instanceObj.position,
-                    size: instanceObj.size,
-                    componentBounds: instanceObj.componentBounds,
-                    hidden: instanceObj.hidden ?? false,
-                    isRoot: instanceObj.isRoot ?? false
-                };
-
-                if (instanceObj.attributes && typeof instanceObj.attributes === 'object') {
-                    for (const [key, value] of Object.entries(instanceObj.attributes)) {
-                        instance.attributes.set(key, value);
-                    }
-                }
-
-                if (instanceObj.references && typeof instanceObj.references === 'object') {
-                    for (const [key, value] of Object.entries(instanceObj.references)) {
-                        if (typeof value === 'string' || (Array.isArray(value) && value.every(v => typeof v === 'string'))) {
-                            instance.references.set(key, value as string | string[]);
-                        } else {
-                            console.warn(`Skipping invalid reference value for key '${key}':`, value);
-                        }
-                    }
-                }
-
-                instanceModel.instances.set(instance.id, instance);
-                this.instanceFactory.reserveId(instance.id);
-            }
-
-            if (parsed.rootInstances && Array.isArray(parsed.rootInstances)) {
-                for (const rootId of parsed.rootInstances) {
-                    if (instanceModel.instances.has(rootId)) {
-                        instanceModel.rootInstances.add(rootId);
-                    }
-                }
-            }
-
-            return {
-                success: true,
-                message: `Instance model loaded successfully from ${filename}`
-            };
+            this.installPreparedInstanceModel(this.prepareInstanceModel(content));
+            return { success: true, message: `Instance model loaded successfully from ${filename}` };
         } catch (error) {
             return {
                 success: false,
                 message: `Failed to load instance model: ${error instanceof Error ? error.message : String(error)}`
             };
+        }
+    }
+
+    prepareInstanceModel(content: string, project?: { metamodelKey: string; classes: ReadonlySet<string> }): InstanceModel {
+        const parsed = JSON.parse(content);
+        if (typeof parsed?.metamodelKey !== 'string' || !parsed.metamodelKey || !Array.isArray(parsed.instances)) {
+            throw new Error('Invalid instance model format: missing required fields.');
+        }
+        const metamodelKey: string = parsed.metamodelKey;
+        if (project && metamodelKey !== project.metamodelKey) {
+            throw new Error(`The diagram belongs to metamodel '${metamodelKey}', which differs from the metamodel in this ZIP.`);
+        }
+        if (!project && !this.metamodelRegistry.hasMetamodel(metamodelKey)) {
+            throw new Error(`Metamodel '${metamodelKey}' not found. Please load the metamodel first.`);
+        }
+        const instanceModel: InstanceModel = { metamodelKey, instances: new Map(), rootInstances: new Set() };
+        for (const instanceObj of parsed.instances) {
+            if (typeof instanceObj?.id !== 'string' || !instanceObj.id ||
+                typeof instanceObj.eClassName !== 'string' || !instanceObj.eClassName) {
+                if (project) throw new Error('The diagram contains an instance without an ID or class.');
+                console.warn('Skipping invalid instance:', instanceObj);
+                continue;
+            }
+            if (project && (!project.classes.has(instanceObj.eClassName) || instanceModel.instances.has(instanceObj.id))) {
+                throw new Error(`The diagram has an unknown class or duplicate ID at instance '${instanceObj.id}' (${instanceObj.eClassName}).`);
+            }
+
+            const instance: EcoreInstance = {
+                id: instanceObj.id,
+                eClassName: instanceObj.eClassName,
+                metamodelKey: instanceObj.metamodelKey || metamodelKey,
+                attributes: new Map(),
+                references: new Map(),
+                position: instanceObj.position,
+                size: instanceObj.size,
+                componentBounds: instanceObj.componentBounds,
+                hidden: instanceObj.hidden ?? false,
+                isRoot: instanceObj.isRoot ?? false
+            };
+
+            if (instanceObj.attributes && typeof instanceObj.attributes === 'object') {
+                for (const [key, value] of Object.entries(instanceObj.attributes)) {
+                    instance.attributes.set(key, value);
+                }
+            }
+            if (instanceObj.references && typeof instanceObj.references === 'object') {
+                for (const [key, value] of Object.entries(instanceObj.references)) {
+                    if (typeof value === 'string' || (Array.isArray(value) && value.every(v => typeof v === 'string'))) {
+                        instance.references.set(key, value as string | string[]);
+                    } else {
+                        if (project) throw new Error(`Invalid reference '${key}' on instance '${instance.id}'.`);
+                        console.warn(`Skipping invalid reference value for key '${key}':`, value);
+                    }
+                }
+            }
+            instanceModel.instances.set(instance.id, instance);
+        }
+
+        if (Array.isArray(parsed.rootInstances)) {
+            for (const rootId of parsed.rootInstances) {
+                if (instanceModel.instances.has(rootId)) {
+                    instanceModel.rootInstances.add(rootId);
+                }
+            }
+        }
+        return instanceModel;
+    }
+
+    installPreparedInstanceModel(instanceModel: InstanceModel): void {
+        this.instanceModels.set(instanceModel.metamodelKey, instanceModel);
+        for (const id of instanceModel.instances.keys()) {
+            this.instanceFactory.reserveId(id);
         }
     }
 }

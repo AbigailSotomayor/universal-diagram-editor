@@ -96,6 +96,24 @@ export class GraphicalModelEditor {
         return normalized;
     }
 
+    public exportGraphicalModel(): string | undefined {
+        try {
+            const saved = localStorage.getItem(GraphicalModelEditor.ACTIVE_GRAPHICAL_MODEL_STORAGE_KEY) ??
+                localStorage.getItem('savedGraphicalShapes');
+            if (saved) return saved;
+        } catch (error) {
+            console.warn('Could not read the stored graphical model:', error);
+        }
+        const shapes = [...this.cachedSavedShapes.values()].map(({ selected, ...shape }) => shape);
+        return shapes.length ? JSON.stringify({
+            version: '1.0',
+            type: 'graphical-shapes',
+            mappableClasses: this.mappableClasses,
+            creationContainers: this.creationContainers,
+            shapes
+        }, null, 2) : undefined;
+    }
+
     public show(mode: 'create' | 'edit' = 'edit', profile?: { name: string; content: string }): void {
         this.editedProfileName = profile?.name;
         if (profile) {

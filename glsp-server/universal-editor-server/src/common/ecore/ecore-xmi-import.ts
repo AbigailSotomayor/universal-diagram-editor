@@ -1,4 +1,5 @@
 import { EAttribute, EClass, EcoreModel, EcorePackage, EDataType, EEnum, EEnumLiteral, EObject, EPackage, EReference } from './ecore-types';
+import { posix } from 'path';
 
 export interface EcoreUploadFile {
     filename: string;
@@ -205,7 +206,10 @@ export function importEcoreFiles(files: EcoreUploadFile[]): { model: EcoreModel;
         if (pkg) {
             return pkg.resource.objects.get(pkg.fragment + fragment.slice(1));
         }
-        const target = location ? resources.get(decodeURIComponent(location.replace(/^\.\//, ''))) : resource;
+        const filename = decodeURIComponent(location);
+        const target = location
+            ? resources.get(posix.join(posix.dirname(resource.filename), filename)) ?? resources.get(filename.replace(/^\.\//, ''))
+            : resource;
         return target?.objects.get(fragment);
     };
 

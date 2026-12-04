@@ -1086,6 +1086,19 @@ export class ShapeMappingDialog {
         return this.mappings;
     }
 
+    public adoptProjectMappings(mappings: ShapeMapping[], shapes: Map<string, GraphicalElement>, classNames: string[]): void {
+        this.savedShapes = this.scope?.shapes ?? shapes;
+        this.classNames = this.scope ? [...this.scope.classNames] : classNames;
+        this.mappings.clear();
+        this.addMappingEntries(mappings);
+        this.mappingsJustLoaded = false;
+        try {
+            localStorage.setItem(this.mappingStorageKey, this.serializeMappings());
+        } catch (error) {
+            console.warn('Could not store the imported project mappings:', error);
+        }
+    }
+
     /**
      * Refresh mapped shape snapshots after the graphical model is edited and apply
      * them to the running server. Mappings keep a shapeConfig snapshot because the

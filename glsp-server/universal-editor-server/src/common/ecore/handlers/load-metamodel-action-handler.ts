@@ -10,6 +10,13 @@ import { MetamodelRegistry } from '../metamodel-registry';
 import { DiagramPositionStorage } from '../diagram-position-storage';
 import { importEcoreFiles } from '../ecore-xmi-import';
 import { isEAttribute, isEReference } from '../ecore-types';
+import { InstanceModelStorage } from '../instance-model-storage';
+import { ShapeConfig, ShapeMappingStorage } from '../shape-mapping-storage';
+
+function isProjectShape(config: ShapeConfig | undefined): boolean {
+    return !!config && typeof config.type === 'string' &&
+        (config.components === undefined || (Array.isArray(config.components) && config.components.every(isProjectShape)));
+}
 
 @injectable()
 export class LoadMetamodelActionHandler implements ActionHandler {
@@ -33,6 +40,12 @@ export class LoadMetamodelActionHandler implements ActionHandler {
     @inject(DiagramPositionStorage)
     protected diagramPositionStorage: DiagramPositionStorage;
 
+    @inject(InstanceModelStorage)
+    protected instanceStorage: InstanceModelStorage;
+
+    @inject(ShapeMappingStorage)
+    protected shapeMappings: ShapeMappingStorage;
+
     async execute(action: LoadMetamodelAction): Promise<Action[]> {
         try {
             const files = action.files ?? [{ filename: action.filename, content: action.content }];
@@ -46,18 +59,6 @@ export class LoadMetamodelActionHandler implements ActionHandler {
                 ? importEcoreFiles(files)
                 : { model: await this.ecoreParser.parseEcoreJson(first.content), warnings: [] };
             
-            // Restore diagram positions if they exist in the loaded file
-            if (jsonObject && typeof jsonObject === 'object' && 'diagramPositions' in jsonObject) {
-                const positionsObj = jsonObject.diagramPositions;
-                if (positionsObj && typeof positionsObj === 'object') {
-                    const positionsMap = new Map<string, { position?: { x: number; y: number }; size?: { width: number; height: number } }>();
-                    for (const [key, value] of Object.entries(positionsObj)) {
-                        positionsMap.set(key, value as { position?: { x: number; y: number }; size?: { width: number; height: number } });
-                    }
-                    this.diagramPositionStorage.restorePositions(positionsMap);
-                }
-            }
-
             // Generate a key for the metamodel (use filename or nsURI)
             let metamodelKey = action.filename.replace(/\.(json|ecore)$/i, '');
             if (isXml) {
@@ -65,6 +66,34 @@ export class LoadMetamodelActionHandler implements ActionHandler {
                 metamodelKey = nsURIs.length === 1 ? nsURIs[0] : `ecore:${JSON.stringify(nsURIs)}`;
             } else if (ecoreModel.ePackages[0]?.nsURI) {
                 metamodelKey = ecoreModel.ePackages[0].nsURI;
+            }
+
+            // Validate every member of a project against the new metamodel before activating it.
+            const project = action.project;
+            let diagram;
+            if (project) {
+                const classifiers = this.metamodelRegistry.getAllEClasses(ecoreModel);
+                const classes = new Set<string>(classifiers.map(cls => cls.get?.('name') ?? cls.name));
+                const concrete = new Set<string>(classifiers
+                    .filter(cls => !(cls.get?.('abstract') ?? cls.abstract) && !(cls.get?.('interface') ?? cls.interface))
+                    .map(cls => cls.get?.('name') ?? cls.name));
+                if (project.graphicalClasses && (!Array.isArray(project.graphicalClasses) ||
+                    project.graphicalClasses.some(name => !concrete.has(name)))) {
+                    throw new Error('The graphical model lists classes that are missing or cannot be instantiated.');
+                }
+                const mappedClasses = project.graphicalClasses ? new Set(project.graphicalClasses) : concrete;
+                if (!Array.isArray(project.mappings) || project.mappings.some(mapping =>
+                    !mapping || !mappedClasses.has(mapping.className) || !isProjectShape(mapping.shapeConfig))) {
+                    throw new Error('A mapping targets a class outside the project’s graphical model or has invalid shape settings.');
+                }
+                if (project.diagram !== undefined) {
+                    diagram = this.instanceStorage.prepareInstanceModel(project.diagram, { metamodelKey, classes });
+                }
+            }
+
+            const positions = jsonObject?.diagramPositions;
+            if ((positions && typeof positions === 'object') || project) {
+                this.diagramPositionStorage.restorePositions(new Map(Object.entries(positions ?? {})));
             }
 
             // Register the metamodel
@@ -78,8 +107,11 @@ export class LoadMetamodelActionHandler implements ActionHandler {
                 this.modelState.set('ecoreModel', ecoreModel);
                 this.modelState.set('sourceContent', action.content); // Store for future reloads
                 this.modelState.set('sourceUri', action.filename);
+                this.modelState.set('ecoreSourceFiles', isXml ? files : undefined);
                 this.modelState.set('modelType', 'ecore');
-                this.modelState.set('viewMode', 'metamodel');
+                this.modelState.set('viewMode', diagram ? 'instance' : 'metamodel');
+                if (project) this.shapeMappings.updateMappings(project.mappings);
+                if (diagram) this.instanceStorage.installPreparedInstanceModel(diagram);
             }
 
             // Get all class information

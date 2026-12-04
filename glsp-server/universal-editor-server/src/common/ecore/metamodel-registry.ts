@@ -280,17 +280,16 @@ export class MetamodelRegistry {
     }
 
     /**
-     * Gets all EClasses from the active metamodel.
+     * Gets all EClasses from the given metamodel, or the active one by default.
      * @returns Array of all EClasses
      */
-    getAllEClasses(): any[] {
-        const activeMetamodel = this.getActiveMetamodel();
-        if (!activeMetamodel) {
+    getAllEClasses(metamodel = this.getActiveMetamodel()): any[] {
+        if (!metamodel) {
             return [];
         }
 
         const eClasses: any[] = [];
-        for (const pkg of this.getPackagesForModel(activeMetamodel)) {
+        for (const pkg of this.getPackagesForModel(metamodel)) {
             // Handle both ecore-ts objects (with .get()) and plain JS objects
             let classifiers: any;
             if (typeof (pkg as any).get === 'function') {

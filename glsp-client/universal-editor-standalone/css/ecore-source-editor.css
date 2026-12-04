@@ -31,6 +31,65 @@ body.ecore-source-mode :is(#sprotty, #class-properties-panel, #instance-manageme
     font-size: 16px;
 }
 
+.ecore-view-switch {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    padding: 3px;
+    border: 1px solid #dcdfe4;
+    border-radius: 6px;
+    background: #eef1f5;
+}
+
+.ecore-view-switch::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 3px 50% 3px 3px;
+    border-radius: 4px;
+    background: #fff;
+    box-shadow: 0 1px 3px #15263826;
+    transition: transform 150ms ease;
+}
+
+.ecore-view-switch[data-view="model"]::before {
+    transform: translateX(100%);
+}
+
+.ecore-view-switch label {
+    display: grid;
+    place-items: center;
+    min-width: 4.2rem;
+    cursor: pointer;
+}
+
+.ecore-view-switch input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
+.ecore-view-switch span {
+    padding: 5px 8px;
+    font-size: 12px;
+}
+
+.ecore-view-switch input:checked + span {
+    color: #004b86;
+    font-weight: 600;
+}
+
+.ecore-view-switch input:focus-visible + span {
+    border-radius: 4px;
+    outline: 2px solid #007acc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ecore-view-switch::before { transition: none; }
+}
+
 .ecore-source-editor button {
     border: 1px solid #dcdfe4;
     border-radius: 4px;
@@ -113,6 +172,47 @@ body.ecore-source-mode :is(#sprotty, #class-properties-panel, #instance-manageme
 
 .ecore-source-code .cm-content {
     padding: 8px 0;
+}
+
+.ecore-source-model {
+    min-height: 0;
+    overflow: auto;
+    padding: 12px 16px 20px;
+    border-top: 1px solid #dcdfe4;
+    font: 13px/1.6 Consolas, 'Courier New', monospace;
+    overflow-wrap: anywhere;
+}
+
+.ecore-model-row {
+    padding: 3px 6px;
+}
+
+div.ecore-model-row {
+    padding-inline-start: 1.4em;
+}
+
+summary.ecore-model-row {
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+summary.ecore-model-row:hover {
+    background: #eef5fb;
+}
+
+.ecore-model-children {
+    margin-inline-start: .9em;
+    padding-inline-start: .7em;
+    border-inline-start: 1px solid #dcdfe4;
+}
+
+.ecore-model-keyword {
+    color: #005b9d;
+}
+
+.ecore-model-detail,
+.ecore-model-message {
+    color: #4e5b6a;
 }
 
 .ecore-source-status {

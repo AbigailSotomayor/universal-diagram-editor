@@ -3,6 +3,13 @@
  */
 import { Action, RequestAction, ResponseAction, hasStringProp, hasBooleanProp } from '@eclipse-glsp/protocol';
 import type { EcoreUploadFile } from './ecore-xmi-import';
+import type { ShapeMapping } from './shape-mapping-storage';
+
+export interface EditorProjectImport {
+    mappings: ShapeMapping[];
+    graphicalClasses?: string[];
+    diagram?: string;
+}
 
 export interface LoadMetamodelAction extends Action {
     kind: typeof LoadMetamodelAction.KIND;
@@ -11,6 +18,7 @@ export interface LoadMetamodelAction extends Action {
     setAsActive?: boolean;
     files?: EcoreUploadFile[];
     requestId?: string;
+    project?: EditorProjectImport;
 }
 
 export namespace LoadMetamodelAction {

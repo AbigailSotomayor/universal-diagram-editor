@@ -89,5 +89,9 @@ export class ShapeMappingStorage {
     public clear(): void {
         this.mappings.clear();
     }
+
+    public getMappings(): ShapeMapping[] {
+        return [...this.mappings.values()];
+    }
 }
 

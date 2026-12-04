@@ -232,6 +232,9 @@ async function initialize(connectionProvider: MessageConnection, isReconnecting 
     setupContextMenu();
     setupCustomActionHandling();
 
+    container.bind(TYPES.IDiagramStartup).toConstantValue({
+        postRequestModel: () => leftSidebar.enableProjectTransfer()
+    });
     const diagramLoader = container.get(DiagramLoader);
     const loadResult = await diagramLoader.load({ requestModelOptions: { isReconnecting } });
     const loadResultAsRoot = (loadResult as unknown as GModelRoot) ?? undefined;
